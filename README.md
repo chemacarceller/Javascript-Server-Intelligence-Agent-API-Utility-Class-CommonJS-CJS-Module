@@ -242,10 +242,13 @@ module.exports = router;
 
 
 
-==============================================================================================================
+
+===========================================================================================
 
 
 
+
+---
 # `ApiIAgentController` — Controlador Proxy Backend para Agentes de IA
 
 `ApiIAgentController` es un controlador de Node.js (compatible con Express/Fastify) que actúa como **puerta de enlace segura (Reverse Proxy / BFF)** entre el cliente frontend (`IAgent`) y el microservicio interno de Inteligencia Artificial.
