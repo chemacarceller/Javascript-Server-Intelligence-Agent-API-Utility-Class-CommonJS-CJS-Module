@@ -2,6 +2,12 @@ const HOST_IAGENT = process.env.HOST_IAGENT || '127.0.0.1';
 const PORT_IAGENT = process.env.PORT_IAGENT || '4500';
 const PRIVATE_AGENT_URL = `http://${HOST_IAGENT}:${PORT_IAGENT}/api`; 
 
+// In-memory map to store active timers by sessionId
+const pendingClosures = new Map();
+
+// Wait time before permanent deletion (e.g., 10 seconds)
+const GRACE_PERIOD_MS = 10000;
+
 // Controller class that handles all AJAX requests
 class ApiIAgentController {
 
@@ -250,74 +256,54 @@ class ApiIAgentController {
         }
     }
 
-    async closureCancel(req, res) {
-
-        try {
-
-            const { activeSessionIds } = req.body;
-
-            console.log("REQUEST TO CANCEL SESSIONS : " + activeSessionIds);
-
-            // // We make the request to the intelligence agent service
-            // const response = await fetch(`${PRIVATE_AGENT_URL}/closure-notify`, {
-            //     method: 'POST',
-            //     headers: { 'Content-Type': 'application/json' },
-            //     body: JSON.stringify({ sessionId })
-            // });
-
-            // const data = await response.json();
-
-            // // If an error has occurred in the Intelligence Agent module, we forward it to the catch block
-            // if (!response.ok) throw new Error(JSON.stringify(data));
-
-            return res.sendStatus(204); 
-
-        } catch (error) {
-
-
-            const realDetail = error.cause ? error.cause.message : error.message;
-
-            let errorTarget = 'Error in the Agent API Controller Module Failed to cancel the closure';
-            let detailsTarget = realDetail;
-
-            if (this.#isJsonValid(realDetail)) {
-                const parsedJson = JSON.parse(realDetail);
-                errorTarget = parsedJson.error || errorTarget;
-                detailsTarget = parsedJson.details || parsedJson;
-            }
-
-            return res.status(500).json({
-                success: false,
-                error: errorTarget,
-                details: detailsTarget
-            });        
-        }
-    }
-
     async closureNotify(req, res) {
 
         try {
 
             const { activeSessionIds } = req.body;
 
-            console.log("REQUEST TO SUBMIT SESSIONS FOR CLOSING : " + activeSessionIds);
+            console.log("Requesting the Intelligence Agent to close these sessions fom the app server : " + activeSessionIds);
 
-            // // We make the request to the intelligence agent service
-            const response = await fetch(`${PRIVATE_AGENT_URL}/closure-notify`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ activeSessionIds })
-            });
+            if (Array.isArray(activeSessionIds)) {
 
-             const data = await response.json();
+                activeSessionIds.forEach((sessionId) => {
 
-            // If an error has occurred in the Intelligence Agent module, we forward it to the catch block
-            if (!response.ok) throw new Error(JSON.stringify(data));
+                    // If a timer already existed for this ID, we reset it
+                    if (pendingClosures.has(sessionId)) clearTimeout(pendingClosures.get(sessionId));
 
-            return res.sendStatus(204); 
+                        // We schedule the deletion for 10 seconds from now
+                        const timeoutId = setTimeout(async () => {
+
+                            try {
+
+                                const response = await fetch(`${PRIVATE_AGENT_URL}/closure-notify`, {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ activeSessionIds: [sessionId] })
+                                });
+
+                                // Avoid an error if PRIVATE_AGENT_URL returns 204 with no JSON body
+                                const data = response.status !== 204 ? await response.json().catch(() => ({})) : {};
+
+                                if (!response.ok) throw new Error(JSON.stringify(data));
+
+                                console.log(`Session permanently closed after grace period notified to the app server : ${sessionId}`);
+
+                        } catch (err) {
+                            console.error(`Error closing session notified to the app server ${sessionId}:`, err);
+                        } finally {
+                            pendingClosures.delete(sessionId);
+                        }
+                    }, GRACE_PERIOD_MS);
+
+                    pendingClosures.set(sessionId, timeoutId);
+                });
+            }
+
+            // We respond IMMEDIATELY to the browser (outside the setTimeout and the loop)
+            return res.sendStatus(204);
 
         } catch (error) {
-
 
             const realDetail = error.cause ? error.cause.message : error.message;
 
@@ -334,9 +320,44 @@ class ApiIAgentController {
                 success: false,
                 error: errorTarget,
                 details: detailsTarget
-            });        
+            });
         }
-    }   
+    }
+
+    async closureCancel(req, res) {
+
+        try {
+
+            const { activeSessionIds } = req.body;
+            const cancelledIds = [];
+
+            console.log("Requesting the Intelligence Agent to CANCEL the closure these sessions from the app server : " + activeSessionIds);
+
+            if (Array.isArray(activeSessionIds)) {
+
+                activeSessionIds.forEach((sessionId) => {
+
+                    if (pendingClosures.has(sessionId)) {
+                        clearTimeout(pendingClosures.get(sessionId));
+                        pendingClosures.delete(sessionId);
+                        console.log(`Closure cancelled for session  notified to the app server : ${sessionId}`);
+                        cancelledIds.push(sessionId);
+                    }
+                });
+            }
+
+            // We return which IDs were actually saved
+            return res.status(200).json({ cancelledIds });
+
+        } catch (error) {
+
+            return res.status(500).json({
+                success: false,
+                error: 'Failed to cancel session closure',
+                details: error.message
+            });
+        }
+    }
     
     #isJsonValid(str) {
         if (typeof str !== 'string') return false;
